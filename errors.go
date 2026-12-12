@@ -31,6 +31,7 @@ var (
 	errInvalidFrameByteBudget = errors.New("invalid frame byte budget")
 
 	errInvalidPLCFrameSize = errors.New("PLC output has an unsupported duration for the previous packet mode")
+	errInvalidFECFrameSize = errors.New("FEC output must be a positive multiple of 2.5 ms")
 
 	errInvalidApplication = errors.New("invalid application")
 

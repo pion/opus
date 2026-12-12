@@ -58,6 +58,7 @@ type Decoder struct {
 	lastPacketBandwidth    Bandwidth
 	lastPacketIsStereo     bool
 	lastPacketFrameSamples int
+	lastPacketMode         configurationMode
 	packetFrames           [maxOpusFramesPerPacket][]byte
 }
 
@@ -129,6 +130,7 @@ func (d *Decoder) Init(sampleRate, channels int) error {
 	d.lastPacketBandwidth = 0
 	d.lastPacketIsStereo = false
 	d.lastPacketFrameSamples = 0
+	d.lastPacketMode = 0
 
 	return nil
 }
@@ -584,6 +586,23 @@ func (d *Decoder) decode(
 	decodedChannelCount int,
 	err error,
 ) {
+	return d.decodePacket(in, out, false)
+}
+
+// decodePacket decodes a packet, or with fec set only the in-band FEC that
+// its first frame carries for the audio before it.
+func (d *Decoder) decodePacket(
+	in []byte,
+	out []float32,
+	fec bool,
+) (
+	bandwidth Bandwidth,
+	decodedSampleRate int,
+	isStereo bool,
+	sampleCount int,
+	decodedChannelCount int,
+	err error,
+) {
 	if len(in) < 1 {
 		return 0, 0, false, 0, 0, errTooShortForTableOfContentsHeader
 	}
@@ -615,11 +634,16 @@ func (d *Decoder) decode(
 		}
 	}
 
+	if fec {
+		// Only the first frame can carry redundancy for the lost audio.
+		encodedFrames = encodedFrames[:1]
+	}
+
 	switch cfg.mode() {
 	case configurationModeSilkOnly:
 		d.resetModeState(configurationModeSilkOnly)
 
-		return d.decodeSilkFrames(cfg, tocHeader, encodedFrames, out)
+		return d.decodeSilkFrames(cfg, tocHeader, encodedFrames, out, fec)
 	case configurationModeCELTOnly:
 		d.resetModeState(configurationModeCELTOnly)
 
@@ -627,7 +651,7 @@ func (d *Decoder) decode(
 	case configurationModeHybrid:
 		d.resetModeState(configurationModeHybrid)
 
-		return d.decodeHybridFrames(cfg, tocHeader, encodedFrames, out)
+		return d.decodeHybridFrames(cfg, tocHeader, encodedFrames, out, fec)
 	default:
 		return 0, 0, false, 0, 0, fmt.Errorf("%w: %d", errUnsupportedConfigurationMode, cfg.mode())
 	}
@@ -707,6 +731,7 @@ func (d *Decoder) decodeHybridFrames(
 	tocHeader tableOfContentsHeader,
 	encodedFrames [][]byte,
 	out []float32,
+	fec bool,
 ) (
 	bandwidth Bandwidth,
 	decodedSampleRate int,
@@ -758,6 +783,7 @@ func (d *Decoder) decodeHybridFrames(
 			startBand,
 			endBand,
 			silkStereoToMono && i == 0,
+			fec,
 		); err != nil {
 			return 0, 0, false, 0, 0, err
 		}
@@ -795,12 +821,17 @@ func (d *Decoder) decodeHybridFrame(
 	startBand int,
 	endBand int,
 	silkStereoToMono bool,
+	fec bool,
 ) error {
 	d.rangeDecoder.Init(encodedFrame)
 
 	silkOutputChannelCount := min(streamChannelCount, outputChannelCount)
 	silkInternal := resizeFloat32Buffer(&d.hybridSilkBuffer, silkSamplesPerChannel*silkOutputChannelCount)
-	if err := d.silkDecoder.DecodeWithRangeToChannels(
+	decodeSilk := d.silkDecoder.DecodeWithRangeToChannels
+	if fec {
+		decodeSilk = d.silkDecoder.DecodeFECWithRangeToChannels
+	}
+	if err := decodeSilk(
 		&d.rangeDecoder,
 		silkInternal,
 		isStereo,
@@ -812,7 +843,12 @@ func (d *Decoder) decodeHybridFrame(
 	}
 
 	var err error
-	redundancy := d.decodeHybridRedundancyHeader(encodedFrame)
+	// opus_decode_frame() does not look for transition redundancy when
+	// decoding FEC; the CELT layer is concealed instead.
+	redundancy := hybridRedundancy{celtDataLen: len(encodedFrame)}
+	if !fec {
+		redundancy = d.decodeHybridRedundancyHeader(encodedFrame)
+	}
 	if redundancy.present && redundancy.celtToSilk {
 		if err = d.decodeHybridRedundantFrame(&redundancy, isStereo, outputChannelCount, endBand); err != nil {
 			return err
@@ -822,17 +858,24 @@ func (d *Decoder) decodeHybridFrame(
 		d.celtDecoder.Reset()
 		clear(d.celtBuffer)
 	}
-	if err = d.celtDecoder.DecodeWithRangeToSampleRate(
-		encodedFrame[:redundancy.celtDataLen],
-		out,
-		isStereo,
-		outputChannelCount,
-		frameSampleCount,
-		startBand,
-		endBand,
-		d.sampleRate,
-		&d.rangeDecoder,
-	); err != nil {
+	if fec {
+		err = d.celtDecoder.DecodeToSampleRate(
+			nil, out, isStereo, outputChannelCount, frameSampleCount, startBand, endBand, d.sampleRate,
+		)
+	} else {
+		err = d.celtDecoder.DecodeWithRangeToSampleRate(
+			encodedFrame[:redundancy.celtDataLen],
+			out,
+			isStereo,
+			outputChannelCount,
+			frameSampleCount,
+			startBand,
+			endBand,
+			d.sampleRate,
+			&d.rangeDecoder,
+		)
+	}
+	if err != nil {
 		return err
 	}
 
@@ -887,9 +930,14 @@ func (d *Decoder) decodeHybridFrame(
 			d.sampleRate,
 		)
 	}
-	if len(encodedFrame) <= 1 {
+	switch {
+	case len(encodedFrame) <= 1:
 		d.rangeFinal = 0
-	} else {
+	case fec:
+		// libopus reports the CELT state range, which the concealment of
+		// the CELT layer above has just advanced.
+		d.rangeFinal = d.celtDecoder.StateRange()
+	default:
 		d.rangeFinal = d.rangeDecoder.FinalRange() ^ redundancy.rng
 	}
 	d.previousMode = configurationModeHybrid
@@ -1097,6 +1145,7 @@ func (d *Decoder) decodeSilkFrames(
 	tocHeader tableOfContentsHeader,
 	encodedFrames [][]byte,
 	out []float32,
+	fec bool,
 ) (
 	bandwidth Bandwidth,
 	decodedSampleRate int,
@@ -1136,7 +1185,11 @@ func (d *Decoder) decodeSilkFrames(
 		previousRedundancy := d.previousRedundancy
 		frameOut := out[i*frameSampleCount : (i+1)*frameSampleCount]
 		d.rangeDecoder.Init(encodedFrame)
-		err := d.silkDecoder.DecodeWithRangeToChannels(
+		decodeSilk := d.silkDecoder.DecodeWithRangeToChannels
+		if fec {
+			decodeSilk = d.silkDecoder.DecodeFECWithRangeToChannels
+		}
+		err := decodeSilk(
 			&d.rangeDecoder,
 			frameOut,
 			tocHeader.isStereo(),
@@ -1147,9 +1200,12 @@ func (d *Decoder) decodeSilkFrames(
 		if err != nil {
 			return 0, 0, false, 0, 0, err
 		}
-		redundancy, err := d.decodeSilkOnlyRedundancyHeader(encodedFrame, cfg.bandwidth())
-		if err != nil {
-			return 0, 0, false, 0, 0, err
+		var redundancy hybridRedundancy
+		if !fec {
+			redundancy, err = d.decodeSilkOnlyRedundancyHeader(encodedFrame, cfg.bandwidth())
+			if err != nil {
+				return 0, 0, false, 0, 0, err
+			}
 		}
 		if redundancy.present {
 			if !redundancy.celtToSilk {
@@ -1256,8 +1312,9 @@ func (d *Decoder) decodeToFloat32(
 	if err != nil {
 		return 0, 0, false, err
 	}
-	frameDuration := tableOfContentsHeader(in[0]).configuration().frameDuration().nanoseconds()
-	d.lastPacketFrameSamples = int(int64(d.sampleRate) * int64(frameDuration) / 1000000000)
+	cfg := tableOfContentsHeader(in[0]).configuration()
+	d.lastPacketFrameSamples = int(int64(d.sampleRate) * int64(cfg.frameDuration().nanoseconds()) / 1000000000)
+	d.lastPacketMode = cfg.mode()
 
 	return samplesPerChannel, bandwidth, isStereo, nil
 }

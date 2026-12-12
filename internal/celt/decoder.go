@@ -357,6 +357,13 @@ func (d *Decoder) FinalRange() uint32 {
 	return d.rangeDecoder.FinalRange()
 }
 
+// StateRange returns the CELT range state that libopus reports through
+// OPUS_GET_FINAL_RANGE: the final range of the last decoded frame, advanced
+// by any noise concealment since.
+func (d *Decoder) StateRange() uint32 {
+	return d.rng
+}
+
 func (d *Decoder) scratchBuffer() *decoderScratch {
 	if d.scratch == nil {
 		d.scratch = &decoderScratch{}

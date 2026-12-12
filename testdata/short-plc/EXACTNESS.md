@@ -63,6 +63,47 @@ The dedicated quality workflow runs both strict corpora without race
 instrumentation on Ubuntu and native macOS/ARM64; the supplemental regression
 test also remains in the ordinary race suite.
 
+## In-band FEC corpus
+
+`TestDecodeFECReference` checks `DecodeFEC` against
+`opus_decode(..., decode_fec=1)`. `fec-corpus.c` encodes a speech-like
+signal with in-band FEC on (25% expected loss) in 15 profiles: SILK NB/MB/WB
+at 10, 20, 40 and 60 ms; Hybrid SWB/FB at 10, 20 and 40 ms (the 40 ms
+packets carry two frames, and only the first can hold FEC); one FEC call
+covering two lost 20 ms packets, which conceals the first and recovers the
+second; DTX, ending with FEC from a 1-byte packet; SILK/CELT switching,
+where FEC must conceal both when the next packet is CELT and when the last
+decoded packet was; Hybrid/SILK switching; and a stream switching from mono
+to stereo packets, so FEC meets the first stereo packet. Each profile runs
+mono and stereo encodes into mono and stereo decoders at all five API rates:
+300 cases, 1,100 FEC calls, 940 of them on packets with LBRR data.
+
+Every step must match sample count and final range. Full int16 PCM is stored
+for FEC steps; other steps store an FNV-1a 64 hash of their little-endian
+int16 PCM, to keep the fixture small. Regenerate from the same clean
+reference checkout and configuration:
+
+```sh
+cc -O2 -ffp-contract=off -Iinclude /path/to/fec-corpus.c .libs/libopus.a -lm -o /tmp/fec-corpus
+/tmp/fec-corpus | gzip -n > /path/to/fec-corpus.json.gz
+```
+
+Compressed fixture SHA-256:
+`fd53ae93720b6417959432266a31c62c8bccca1ca46be9a2898b4cc63d7e544b`.
+
+The loss plans avoid ordinary-decoder paths that do not match this reference
+yet, whether or not FEC is used: `DecodePLC` rejects 10 ms SILK/Hybrid and
+40 ms Hybrid durations; 1-byte DTX packets; CELT after two losses following
+SILK-to-CELT redundancy; and SILK directly after CELT. The ten cases that
+decode a Hybrid stereo stream to mono at 24 or 48 kHz are skipped, because
+that output diverges after any loss (and for 40 ms packets, without one).
+In the mono-to-stereo profile with stereo output, steps after the FEC call
+are not compared: that FEC conceals a SILK side channel which has never been
+decoded, and Pion does not advance its loss state as libopus does, so the
+following stereo packets diverge.
+These were found by replacing every FEC call with `DecodePLC` and comparing
+with the same libopus sequence.
+
 ## Review boundaries
 
 The ordinary decoder is reviewed in #247; PLC numerical/state corrections and
