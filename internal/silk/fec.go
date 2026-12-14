@@ -52,6 +52,13 @@ func (d *Decoder) decodeFECWithInitializedRange(
 	}
 	frameSampleCount := subframeSize * sfCount
 
+	// silk_Decode() sets the rate of every coded channel at the start of the
+	// packet, also for FEC, resetting prediction when it changes.
+	d.resetPredictionForBandwidthChange(bandwidth)
+	if isStereo {
+		d.prepareFECSideChannel(bandwidth)
+	}
+
 	// The VAD bits are read but unused: LBRR frames are always coded as active.
 	_, midPresent := d.decodeHeaderBitsInto(&d.midVoiceActivity, frameCount)
 	if !isStereo {
@@ -104,6 +111,23 @@ func (d *Decoder) decodeFECFrame(
 	return d.decodeFrame(out, true, silkFrameNanoseconds, bandwidth, i == 0 || !flags[i-1], false)
 }
 
+// prepareFECSideChannel creates the side channel on a mono -> stereo switch,
+// as decodeStereo does, then sets its rate like the mid channel's.
+func (d *Decoder) prepareFECSideChannel(bandwidth Bandwidth) {
+	if d.sideDecoder == nil {
+		d.sideDecoder = newChannelDecoder()
+	}
+	if !d.wasStereo {
+		d.previousStereoWeights = [2]int32{}
+		d.fixedStereoPredQ13 = [2]int32{}
+		d.fixedStereoSide = [2]int16{}
+		d.sideDecoder = newChannelDecoder()
+		d.resetSideDecoderPrediction()
+		d.previousDecodeOnlyMid = false
+	}
+	d.sideDecoder.resetPredictionForBandwidthChange(bandwidth)
+}
+
 //nolint:cyclop // Mirrors the per-frame LBRR branches of silk_Decode().
 func (d *Decoder) decodeFECStereo(
 	out []float32,
@@ -114,19 +138,6 @@ func (d *Decoder) decodeFECStereo(
 	bandwidth Bandwidth,
 	outputStereo bool,
 ) error {
-	if d.sideDecoder == nil {
-		d.sideDecoder = newChannelDecoder()
-	}
-	// Same mono -> stereo reset as decodeStereo.
-	if !d.wasStereo {
-		d.previousStereoWeights = [2]int32{}
-		d.fixedStereoPredQ13 = [2]int32{}
-		d.fixedStereoSide = [2]int16{}
-		d.sideDecoder = newChannelDecoder()
-		d.resetSideDecoderPrediction()
-		d.previousDecodeOnlyMid = false
-	}
-
 	mid, side := d.stereoScratchBuffers(frameSampleCount)
 	for i := range midFlags {
 		w0Q13, w1Q13 := d.previousStereoWeights[0], d.previousStereoWeights[1]

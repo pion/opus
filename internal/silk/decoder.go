@@ -639,7 +639,13 @@ func (d *Decoder) normalizeLSFInterpolation(n2Q15 []int16, nanoseconds int) (n1Q
 	}
 
 	wQ2 = int16(d.rangeDecoder.DecodeSymbolWithICDF(icdfNormalizedLSFInterpolationIndex)) //nolint:gosec // G115
-	if wQ2 == 4 || !d.haveDecoded {
+	// The first frame after a reset does not interpolate at all:
+	// silk_decode_parameters() forces the factor to 4, which also turns off
+	// the re-whitening at the third subframe.
+	if !d.haveDecoded {
+		return nil, 4
+	}
+	if wQ2 == 4 {
 		return nil, wQ2
 	}
 	if len(d.n0Q15) != len(n2Q15) {

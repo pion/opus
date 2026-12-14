@@ -78,8 +78,10 @@ func (d *Decoder) DecodePLC(
 }
 
 func (d *Decoder) concealFrame(out []float32, bandwidth Bandwidth) {
-	// Startup PLC and an uncoded stereo side have no prediction history.
-	if !d.haveDecoded {
+	// A channel whose rate was never set (silk_decoder_set_fs) has nothing to
+	// conceal. Once set, libopus conceals even right after a reset, which
+	// still advances the loss state.
+	if d.previousBandwidth == 0 {
 		clear(out)
 
 		return

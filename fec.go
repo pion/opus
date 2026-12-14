@@ -19,6 +19,13 @@ import "fmt"
 // encoder that did not send LBRR, or a frame longer than the output), the
 // whole output is concealed. This matches libopus opus_decode() with
 // decode_fec set.
+//
+// The concealed parts are limited to the durations DecodePLC accepts, so not
+// every multiple of 2.5 ms works: after a 20 ms SILK packet, for example, a
+// 30 ms output with a 10 ms FEC frame needs 20 ms of concealment and works,
+// while a 10 ms output with a 20 ms FEC frame needs 10 ms and does not.
+// Unsupported lengths return an error and leave the output and decoder
+// unchanged.
 func (d *Decoder) DecodeFEC(in []byte, out []int16) error {
 	d.floatBuffer = resizeFloat32Buffer(&d.floatBuffer, len(out))
 	if err := d.decodeFECToFloat32(in, d.floatBuffer); err != nil {
@@ -60,6 +67,17 @@ func (d *Decoder) decodeFECToFloat32(in []byte, out []float32) error {
 	}
 
 	lead := (frameSize - packetFrameSize) * d.channels
+	// Check every concealment duration before changing any state.
+	if lead > 0 {
+		if err = d.validatePLCOutput(lead); err != nil {
+			return err
+		}
+	}
+	if len(firstFrame) <= 1 {
+		if err = d.validatePLCOutput(len(out) - lead); err != nil {
+			return err
+		}
+	}
 	if lead > 0 {
 		if err = d.decodePLCToFloat32(out[:lead]); err != nil {
 			return err

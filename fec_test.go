@@ -33,7 +33,19 @@ type fecReferenceCase struct {
 	Steps                                    []fecReferenceStep
 }
 
+type fecRawSequence struct {
+	Channels, Rate int
+	Steps          []fecReferenceStep
+}
+
 func loadFECReference(t *testing.T) []fecReferenceCase {
+	t.Helper()
+	cases, _ := loadFECCorpus(t)
+
+	return cases
+}
+
+func loadFECCorpus(t *testing.T) ([]fecReferenceCase, []fecRawSequence) {
 	t.Helper()
 	file, err := os.Open("testdata/short-plc/fec-corpus.json.gz")
 	require.NoError(t, err)
@@ -44,15 +56,17 @@ func loadFECReference(t *testing.T) []fecReferenceCase {
 	var reference struct {
 		Pin   string
 		Cases []fecReferenceCase
+		Raw   []fecRawSequence
 	}
 	jsonReader := json.NewDecoder(reader)
 	jsonReader.DisallowUnknownFields()
 	require.NoError(t, jsonReader.Decode(&reference))
 	require.ErrorIs(t, jsonReader.Decode(new(any)), io.EOF)
 	require.Equal(t, "22244de5a79bd1d6d623c32e72bf1954b56235be", reference.Pin)
-	require.Len(t, reference.Cases, 15*20)
+	require.Len(t, reference.Cases, 19*20)
+	require.Len(t, reference.Raw, 2*5)
 
-	return reference.Cases
+	return reference.Cases, reference.Raw
 }
 
 func fecPCMHash(pcm []int16) string {
@@ -67,25 +81,16 @@ func fecPCMHash(pcm []int16) string {
 }
 
 // fecReferenceKnownGap names an existing decoder difference unrelated to
-// FEC output that the case runs into, and the last step still compared
-// (-1 skips the case):
-//   - decoding a Hybrid stereo stream to mono at 24 or 48 kHz diverges from
-//     libopus after a loss (also when it is concealed with DecodePLC), and for
-//     40 ms packets even without one;
-//   - after FEC from the first stereo packet of a stream, the SILK side
-//     channel that had never been decoded was concealed; Pion does not
-//     advance that channel's loss state as libopus does, so stereo output of
-//     the following packets diverges.
-func fecReferenceKnownGap(scenario fecReferenceCase) (string, int) {
-	hybrid := scenario.Profile >= 6 && scenario.Profile <= 9 || scenario.Profile == 13
+// FEC that the case runs into: decoding a Hybrid stereo stream to mono at 24
+// or 48 kHz diverges from libopus after a loss (also when it is concealed
+// with DecodePLC), and for 40 ms packets even without one.
+func fecReferenceKnownGap(scenario fecReferenceCase) string {
+	hybrid := scenario.Profile >= 6 && scenario.Profile <= 9 || scenario.Profile == 13 || scenario.Profile == 18
 	if hybrid && scenario.EncoderChannels == 2 && scenario.Channels == 1 && scenario.Rate >= 24000 {
-		return "Hybrid stereo to mono output at 24/48 kHz does not match libopus yet", -1
-	}
-	if scenario.Profile == 14 && scenario.EncoderChannels == 2 && scenario.Channels == 2 {
-		return "concealing a never-decoded SILK side channel does not match libopus yet", 4
+		return "Hybrid stereo to mono output at 24/48 kHz does not match libopus yet"
 	}
 
-	return "", len(scenario.Steps) - 1
+	return ""
 }
 
 // TestDecodeFECReference requires DecodeFEC, and the decoding around it, to
@@ -102,14 +107,10 @@ func TestDecodeFECReference(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			decoder, err := NewDecoderWithOutput(scenario.Rate, scenario.Channels)
 			require.NoError(t, err)
-			gap, last := fecReferenceKnownGap(scenario)
-			if last < 0 {
+			if gap := fecReferenceKnownGap(scenario); gap != "" {
 				t.Skip(gap)
 			}
-			if gap != "" {
-				t.Logf("checking steps 0-%d only: %s", last, gap)
-			}
-			for step, frame := range scenario.Steps[:last+1] {
+			for step, frame := range scenario.Steps {
 				out := make([]int16, frame.Samples*scenario.Channels)
 				packet, err := hex.DecodeString(frame.Packet)
 				require.NoError(t, err)
@@ -140,7 +141,7 @@ func TestDecodeFECReference(t *testing.T) {
 		})
 	}
 	// Every profile except DTX and the CELT switch must recover audio from LBRR.
-	for profile := range 15 {
+	for profile := range 19 {
 		if profile == 11 || profile == 12 {
 			continue
 		}
@@ -160,8 +161,7 @@ func TestDecodeFECValidation(t *testing.T) {
 	require.NoError(t, err)
 	assert.ErrorIs(t, stereo.DecodeFEC(packet, make([]int16, 961)), errInvalidFECFrameSize)
 
-	// Before any packet, FEC still decodes the redundancy libopus would.
-	require.NoError(t, decoder.DecodeFEC(packet, make([]int16, 960)))
+	// FEC as the first call is checked against libopus by profiles 17 and 18.
 
 	var uninitialized Decoder
 	assert.ErrorIs(t, uninitialized.DecodeFEC(packet, make([]int16, 960)), errInvalidSampleRate)
@@ -173,9 +173,34 @@ func TestDecodeFECValidation(t *testing.T) {
 	assert.ErrorIs(t, decoder.DecodeFEC(oversized, make([]int16, 960)), errMalformedPacket)
 
 	// A malformed packet is rejected without touching the output.
-	out := []int16{1, 2, 3}
-	out = append(out, make([]int16, 957)...)
+	out := make([]int16, 960)
+	for i := range out {
+		out[i] = 1234
+	}
+	want := append([]int16(nil), out...)
 	assert.ErrorIs(t, decoder.DecodeFEC([]byte{byte(9<<3) | byte(frameCodeArbitraryFrames)}, out), errMalformedPacket)
+	assert.Equal(t, want, out)
+}
+
+// TestDecodeFECRawReference decodes fixed packet sequences with FEC, such as
+// SILK bandwidth switches whose FEC packets carry no LBRR for the new rate,
+// and requires libopus's output. See raw_packets in fec-corpus.c.
+func TestDecodeFECRawReference(t *testing.T) {
+	_, sequences := loadFECCorpus(t)
+	for _, sequence := range sequences {
+		t.Run(fmt.Sprintf("dec%d/rate%d", sequence.Channels, sequence.Rate), func(t *testing.T) {
+			decoder, err := NewDecoderWithOutput(sequence.Rate, sequence.Channels)
+			require.NoError(t, err)
+			for step, frame := range sequence.Steps {
+				packet, err := hex.DecodeString(frame.Packet)
+				require.NoError(t, err)
+				out := make([]int16, frame.Samples*sequence.Channels)
+				require.NoError(t, decoder.DecodeFEC(packet, out), "step %d", step)
+				require.Equal(t, frame.Range, decoder.rangeFinal, "step %d range", step)
+				require.Equal(t, frame.Hash, fecPCMHash(out), "step %d PCM", step)
+			}
+		})
+	}
 }
 
 // Without a packet, DecodeFEC conceals exactly like DecodePLC.
@@ -197,18 +222,53 @@ func TestDecodeFECWithoutPacketConceals(t *testing.T) {
 	require.Equal(t, plcOut, fecOut)
 }
 
-// Audio before the FEC frame is concealed first; DecodeFEC reports when that
-// concealment does not support the duration, before touching any state.
-func TestDecodeFECRejectsUnsupportedLeadingConcealment(t *testing.T) {
-	scenario := loadFECReference(t)[7*20+4] // Hybrid FB 20 ms, mono, 48 kHz.
-	require.Equal(t, 48000, scenario.Rate)
-	first, err := hex.DecodeString(scenario.Steps[0].Packet)
-	require.NoError(t, err)
-	next, err := hex.DecodeString(scenario.Steps[1].Packet)
-	require.NoError(t, err)
-	decoder, err := NewDecoderWithOutput(48000, 1)
-	require.NoError(t, err)
-	_, err = decoder.DecodeToInt16(first, make([]int16, 960))
-	require.NoError(t, err)
-	assert.ErrorIs(t, decoder.DecodeFEC(next, make([]int16, 3*960)), errInvalidPLCFrameSize)
+// Audio before or instead of the FEC frame is concealed; DecodeFEC reports
+// when that concealment does not support the duration, before touching the
+// output or any state, so the next call sounds as if it was never made.
+func TestDecodeFECRejectsUnsupportedConcealment(t *testing.T) {
+	cases := loadFECReference(t)
+	for _, test := range []struct {
+		name     string
+		scenario fecReferenceCase
+		next     []byte
+		samples  int
+	}{
+		// 40 ms of Hybrid concealment before the FEC frame.
+		{"hybrid lead", cases[7*20+4], nil, 3 * 960},
+		// A TOC-only SILK WB 10 ms packet after 20 ms SILK: 20 ms of leading
+		// concealment, then 10 ms for the empty frame.
+		{"silk empty frame", cases[2*20+4], []byte{8 << 3}, 1440},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, 48000, test.scenario.Rate)
+			first, err := hex.DecodeString(test.scenario.Steps[0].Packet)
+			require.NoError(t, err)
+			next := test.next
+			if next == nil {
+				next, err = hex.DecodeString(test.scenario.Steps[1].Packet)
+				require.NoError(t, err)
+			}
+			withFEC, err := NewDecoderWithOutput(48000, 1)
+			require.NoError(t, err)
+			control, err := NewDecoderWithOutput(48000, 1)
+			require.NoError(t, err)
+			for _, decoder := range []*Decoder{&withFEC, &control} {
+				_, err = decoder.DecodeToInt16(first, make([]int16, 960))
+				require.NoError(t, err)
+			}
+
+			out := make([]int16, test.samples)
+			for i := range out {
+				out[i] = 1234
+			}
+			want := append([]int16(nil), out...)
+			assert.ErrorIs(t, withFEC.DecodeFEC(next, out), errInvalidPLCFrameSize)
+			assert.Equal(t, want, out)
+
+			fecPLC, controlPLC := make([]int16, 960), make([]int16, 960)
+			require.NoError(t, withFEC.DecodePLC(fecPLC))
+			require.NoError(t, control.DecodePLC(controlPLC))
+			require.Equal(t, controlPLC, fecPLC)
+		})
+	}
 }
