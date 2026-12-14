@@ -53,9 +53,9 @@ func FuzzDecoder(f *testing.F) {
 // a receiver does after losses and switches. The first byte picks the output
 // rate and channels; each call is an op byte, a length byte and the packet.
 func FuzzDecoderCallSequence(f *testing.F) {
-	// SILK NB, WB and NB again, each decoded with FEC and without LBRR for
-	// the new rate.
-	f.Add([]byte{0x04, 0x01, 3, 0x08, 0x59, 0x00, 0x01, 3, 0x48, 0x00, 0x00, 0x01, 3, 0x08, 0x40, 0x00})
+	// 48 kHz mono, 20 ms FEC calls on SILK NB, WB and NB again, without LBRR
+	// for the new rate.
+	f.Add([]byte{0x08, 0x71, 3, 0x08, 0x59, 0x00, 0x71, 3, 0x48, 0x00, 0x00, 0x71, 3, 0x08, 0x40, 0x00})
 	f.Add([]byte{0x05, 0x00, 3, 0x48, 0x00, 0x00, 0x12, 0, 0x01, 1, 0x40, 0x22, 0})
 
 	rates := [...]int{8000, 12000, 16000, 24000, 48000}
