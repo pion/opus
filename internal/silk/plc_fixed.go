@@ -134,8 +134,11 @@ func (d *Decoder) concealFrameFixed(out []float32, bandwidth Bandwidth) {
 		clear(plc.previousLPCQ12[:])
 	}
 	previousGainQ10 := [2]int32{plc.previousGainQ16[0] >> 6, plc.previousGainQ16[1] >> 6}
+	// silk_PLC_conceal() measures the energy with the current frame's
+	// subframe count, which differs from the last good frame's when the
+	// frame duration changes between 10 and 20 ms.
 	energy1, shift1, energy2, shift2 := fixedPLCEnergy(
-		d.fixedExcQ14[:], previousGainQ10, subframeLength, plc.subframeCount,
+		d.fixedExcQ14[:], previousGainQ10, subframeLength, subframeCount,
 	)
 	randomStart := max(0, plc.subframeCount*plc.subframeLength-fixedPLCRandomBufferSize)
 	if energy1>>shift2 < energy2>>shift1 {

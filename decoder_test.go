@@ -629,6 +629,7 @@ func TestDecodeSilkFramesAddsHybridTransitionAudio(t *testing.T) {
 		tableOfContentsHeader(byte(8<<3)|byte(frameCodeOneFrame)),
 		[][]byte{nil},
 		nil,
+		false,
 	)
 
 	assert.NoError(t, err)
