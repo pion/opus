@@ -912,7 +912,8 @@ func (d *Decoder) decodeHybridFrame(
 			d.sampleRate,
 		)
 	}
-	if redundancy.present && redundancy.celtToSilk {
+	if redundancy.present && redundancy.celtToSilk &&
+		(d.previousMode != configurationModeSilkOnly || d.previousRedundancy) {
 		fadeSampleCount := celtFadeSampleCount(d.sampleRate)
 		for sample := range fadeSampleCount {
 			for channel := range outputChannelCount {
@@ -1207,11 +1208,7 @@ func (d *Decoder) decodeSilkFrames(
 				return 0, 0, false, 0, 0, err
 			}
 		}
-		if redundancy.present {
-			if !redundancy.celtToSilk {
-				d.celtDecoder.Reset()
-				clear(d.celtBuffer)
-			}
+		if redundancy.present && redundancy.celtToSilk {
 			if err = d.decodeHybridRedundantFrame(
 				&redundancy,
 				tocHeader.isStereo(),
@@ -1220,19 +1217,12 @@ func (d *Decoder) decodeSilkFrames(
 			); err != nil {
 				return 0, 0, false, 0, 0, err
 			}
-			d.silkRedundancyFades = append(d.silkRedundancyFades, silkRedundancyFade{
-				celtToSilk:       redundancy.celtToSilk,
-				audio:            redundancy.audio,
-				startSample:      i * frameSamplesPerChannel * d.sampleRate / cfg.bandwidth().SampleRate(),
-				frameSampleCount: frameSamplesPerChannel * d.sampleRate / cfg.bandwidth().SampleRate(),
-				channelCount:     d.channels,
-			})
 		}
 		if previousMode == configurationModeHybrid &&
 			(!redundancy.present || !redundancy.celtToSilk || !previousRedundancy) {
-			endBand, err := d.celtEndBandForSilkBandwidth(cfg.bandwidth())
-			if err != nil {
-				return 0, 0, false, 0, 0, err
+			endBand, bandErr := d.celtEndBandForSilkBandwidth(cfg.bandwidth())
+			if bandErr != nil {
+				return 0, 0, false, 0, 0, bandErr
 			}
 			fadeSampleCount := celtFadeSampleCount(d.sampleRate)
 			transitionAudio := make([]float32, fadeSampleCount*d.channels)
@@ -1252,6 +1242,28 @@ func (d *Decoder) decodeSilkFrames(
 				audio:        transitionAudio,
 				startSample:  i * frameSamplesPerChannel * d.sampleRate / cfg.bandwidth().SampleRate(),
 				channelCount: d.channels,
+			})
+		}
+		if redundancy.present && !redundancy.celtToSilk {
+			d.celtDecoder.Reset()
+			clear(d.celtBuffer)
+			if err = d.decodeHybridRedundantFrame(
+				&redundancy,
+				tocHeader.isStereo(),
+				d.channels,
+				redundancy.endBand,
+			); err != nil {
+				return 0, 0, false, 0, 0, err
+			}
+		}
+		if redundancy.present &&
+			(!redundancy.celtToSilk || previousMode != configurationModeSilkOnly || previousRedundancy) {
+			d.silkRedundancyFades = append(d.silkRedundancyFades, silkRedundancyFade{
+				celtToSilk:       redundancy.celtToSilk,
+				audio:            redundancy.audio,
+				startSample:      i * frameSamplesPerChannel * d.sampleRate / cfg.bandwidth().SampleRate(),
+				frameSampleCount: frameSamplesPerChannel * d.sampleRate / cfg.bandwidth().SampleRate(),
+				channelCount:     d.channels,
 			})
 		}
 		if len(encodedFrame) <= 1 {
@@ -1361,6 +1373,8 @@ func (d *Decoder) decodePLCToFloat32(out []float32) error {
 		remaining -= samplesPerChannel
 	}
 	d.rangeFinal = 0
+	d.previousMode = mode
+	d.previousRedundancy = false
 
 	return nil
 }
