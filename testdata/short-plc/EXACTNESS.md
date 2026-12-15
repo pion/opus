@@ -117,13 +117,35 @@ arithmetic, fixture changes or widened exactness claim. The corrected PLC PR
 passes the same strict corpora before that cleanup is applied. Only #247 and
 #250 require paired landing; the cleanup can be reviewed independently.
 
+## PLC and transition redundancy
+
+`TestDecodePLCRedundancyTransitions` covers the transition states discussed in
+[#251](https://github.com/pion/opus/issues/251) against libopus 1.6.1 at 48 kHz.
+It compares every int16 sample and the final range through loss and recovery.
+The encoder advances through lost packets too.
+
+- Lose a CELT packet after SILK with trailing redundancy, then recover
+  with a SILK packet carrying leading redundancy.
+- Lose a packet in Hybrid, then fade out the previous CELT layer before
+  decoding the SILK packet's trailing redundancy.
+- Lose the switch to CELT and two more packets, then resume in SILK or
+  Hybrid with leading redundancy. Two lossless controls exercise the same
+  fade after trailing redundancy and after CELT.
+
+Regenerate with the pinned build above.
+
+```sh
+cc -O2 -ffp-contract=off -Iinclude /path/to/transition-corpus.c .libs/libopus.a -lm -o /tmp/transition-corpus
+/tmp/transition-corpus | gzip -n > /path/to/transition-corpus.json.gz
+```
+
+Compressed fixture SHA-256
+`4cbd0ecbc41189263bf682c13ef0318239dce30299a3a50d27e088c32e64d7e5`.
+
 ## Known exclusions
 
-The three pre-existing redundancy/PLC transition-state differences tracked in
-https://github.com/pion/opus/issues/251 are not covered by the exactness claim:
-PLC mode/redundancy bookkeeping, Hybrid-to-SILK fade-out ordering relative to
-redundancy, and the previous-mode guard for CELT-to-SILK redundancy. Each needs
-a dedicated libopus sequence before it can be claimed as fixed.
+The transition corpus leaves switches without redundancy, resampler resets
+on return to SILK, and packets containing empty frames for separate tests.
 
 The intermediate ordinary-decoder PR temporarily relaxes two legacy PLC
 assertions. The PLC follow-up must land immediately afterwards to restore the

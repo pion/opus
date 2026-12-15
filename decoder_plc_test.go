@@ -221,6 +221,49 @@ func TestDecodePLCShortUnprimed(t *testing.T) {
 	}
 }
 
+func TestDecodePLCRedundancyTransitions(t *testing.T) {
+	corpus, err := readPLCCorpus("testdata/short-plc/transition-corpus.json.gz")
+	require.NoError(t, err)
+	require.Equal(t, "22244de5a79bd1d6d623c32e72bf1954b56235be", corpus.Pin)
+	cases := []struct {
+		name  string
+		steps int
+	}{
+		{"CELT loss after SILK redundancy", 7},
+		{"Hybrid fade before SILK to CELT redundancy", 6},
+		{"SILK after three losses", 7},
+		{"Hybrid after three losses", 7},
+		{"SILK after SILK to CELT redundancy", 5},
+		{"Hybrid after CELT", 5},
+	}
+	require.Len(t, corpus.Cases, len(cases))
+	for index, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			scenario := corpus.Cases[index]
+			require.Len(t, scenario.Steps, test.steps)
+			decoder, err := NewDecoderWithOutput(scenario.Rate, scenario.Channels)
+			require.NoError(t, err)
+			for step, frame := range scenario.Steps {
+				out := make([]int16, frame.Samples*scenario.Channels)
+				if frame.Packet == "" {
+					require.NoError(t, decoder.DecodePLC(out), "step %d", step)
+				} else {
+					packet, err := hex.DecodeString(frame.Packet)
+					require.NoError(t, err)
+					n, err := decoder.DecodeToInt16(packet, out)
+					require.NoError(t, err, "step %d", step)
+					require.Equal(t, frame.Samples, n, "step %d", step)
+				}
+				require.Equal(t, frame.Range, decoder.rangeFinal, "step %d", step)
+				require.Len(t, frame.PCM, len(out))
+				for sample, value := range out {
+					require.Equal(t, frame.PCM[sample], value, "step %d sample %d", step, sample)
+				}
+			}
+		})
+	}
+}
+
 // The reference fixture measures PCM differences, not bit-identical PLC.
 // Both decoders now implement periodic and noise-based concealment.
 // Range equality on valid recovery packets checks bitstream decoding; it does
@@ -276,7 +319,11 @@ func TestDecodePLCShortLibopus(t *testing.T) {
 						require.True(t, decoder.previousRedundancy, "fixture must end in CELT redundancy")
 						require.Equal(t, configurationModeSilkOnly, decoder.previousMode)
 					}
+					lastPacketMode := decoder.lastPacketMode
 					require.NoError(t, decoder.DecodePLC(out))
+					require.Equal(t, configurationModeCELTOnly, decoder.previousMode)
+					require.False(t, decoder.previousRedundancy)
+					require.Equal(t, lastPacketMode, decoder.lastPacketMode)
 				} else {
 					if index >= 6 {
 						phase = "recovery"

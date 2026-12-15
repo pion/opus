@@ -1,0 +1,71 @@
+/* SPDX-FileCopyrightText: 2026 The Pion community <https://pion.ly>
+ * SPDX-License-Identifier: MIT */
+#include <stdio.h>
+#include <stdlib.h>
+#include "opus.h"
+
+static void check(int result) {
+    if (result < 0) {
+        fprintf(stderr, "%s\n", opus_strerror(result));
+        exit(1);
+    }
+}
+
+/* Encoder requests: SILK, Hybrid, wideband CELT or fullband CELT.
+ * The first CELT request can produce a transition packet in the old mode. */
+static void run(const char *modes, int loss_start, int losses, int channels) {
+    int error;
+    OpusEncoder *enc = opus_encoder_create(48000, channels, OPUS_APPLICATION_AUDIO, &error);
+    check(error);
+    OpusDecoder *dec = opus_decoder_create(48000, channels, &error);
+    check(error);
+    check(opus_encoder_ctl(enc, OPUS_SET_BITRATE(64000 * channels)));
+    check(opus_encoder_ctl(enc, OPUS_SET_VBR(0)));
+    printf("{\"rate\":48000,\"channels\":%d,\"steps\":[", channels);
+    for (int step = 0; modes[step]; step++) {
+        char mode = modes[step];
+        int wide = mode == 'S' || mode == 'W';
+        int lost = step >= loss_start && step < loss_start + losses;
+        /* OPUS_SET_FORCE_MODE from the pinned src/opus_private.h. */
+        check(opus_encoder_ctl(enc, 11002, mode == 'S' ? 1000 : mode == 'H' ? 1001 : 1002));
+        check(opus_encoder_ctl(enc, OPUS_SET_BANDWIDTH(wide ? OPUS_BANDWIDTH_WIDEBAND : OPUS_BANDWIDTH_FULLBAND)));
+        opus_int16 input[1920], output[1920];
+        unsigned char packet[1275];
+        for (int i = 0; i < 960; i++) {
+            for (int ch = 0; ch < channels; ch++) {
+                input[i * channels + ch] = ((step * 960 + i) % (120 + 31 * ch) - 60) * 70;
+            }
+        }
+        int bytes = opus_encode(enc, input, 960, packet, sizeof(packet));
+        check(bytes);
+        int n = opus_decode(dec, lost ? NULL : packet, lost ? 0 : bytes, output, 960, 0);
+        check(n);
+        opus_uint32 range;
+        check(opus_decoder_ctl(dec, OPUS_GET_FINAL_RANGE(&range)));
+        printf("%s{\"packet\":\"", step ? "," : "");
+        if (!lost) for (int i = 0; i < bytes; i++) printf("%02x", packet[i]);
+        printf("\",\"samples\":%d,\"range\":%u,\"pcm\":[", n, range);
+        for (int i = 0; i < n * channels; i++) printf("%s%d", i ? "," : "", output[i]);
+        printf("]}");
+    }
+    printf("]}");
+    opus_decoder_destroy(dec);
+    opus_encoder_destroy(enc);
+}
+
+int main(void) {
+    printf("{\"pin\":\"22244de5a79bd1d6d623c32e72bf1954b56235be\",\"cases\":[");
+    run("SSWWSSS", 3, 1, 1);
+    putchar(',');
+    run("HHSWWW", 2, 1, 2);
+    putchar(',');
+    run("SSWWWSS", 2, 3, 1);
+    putchar(',');
+    run("SSWWCHH", 2, 3, 1);
+    putchar(',');
+    run("SSWSS", 0, 0, 1);
+    putchar(',');
+    run("CCCHH", 0, 0, 1);
+    puts("]}");
+    return 0;
+}
