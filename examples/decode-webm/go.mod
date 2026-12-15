@@ -4,5 +4,5 @@ go 1.24.0
 
 require (
 	github.com/at-wat/ebml-go v0.19.5
-	github.com/pion/opus v0.1.0
+	github.com/pion/opus v0.2.0
 )
