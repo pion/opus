@@ -7,6 +7,7 @@ package opus
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/pion/opus/internal/celt"
 	"github.com/pion/opus/internal/rangecoding"
@@ -221,6 +222,8 @@ func (d *Decoder) resetModeState(mode configurationMode) {
 	case configurationModeSilkOnly:
 		if d.previousMode == configurationModeCELTOnly {
 			d.silkDecoder = silk.NewDecoder()
+			d.silkResamplerBandwidth = 0
+			d.silkResamplerChannels = 0
 		}
 		if d.previousMode == configurationModeHybrid {
 			d.copyHybridSilkResamplerToSilk()
@@ -884,9 +887,9 @@ func (d *Decoder) decodeHybridFrame(
 	if silkStereoToMono {
 		silkResampleChannelCount = 2
 		silkResampleInput = resizeFloat32Buffer(&d.hybridSilkTransition, len(silkInternal)*2)
-		for i := len(silkInternal) - 1; i >= 0; i-- {
-			silkResampleInput[2*i] = silkInternal[i]
-			silkResampleInput[2*i+1] = silkInternal[i]
+		for i, s := range slices.Backward(silkInternal) {
+			silkResampleInput[2*i] = s
+			silkResampleInput[2*i+1] = s
 		}
 	}
 	silkPCM := resizeFloat32Buffer(&d.hybridSilkPCM, outputFrameSampleCount*silkResampleChannelCount)
