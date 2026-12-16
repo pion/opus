@@ -120,7 +120,7 @@ passes the same strict corpora before that cleanup is applied. Only #247 and
 ## PLC and transition redundancy
 
 `TestDecodePLCRedundancyTransitions` covers the transition states discussed in
-[#251](https://github.com/pion/opus/issues/251) against libopus 1.6.1 at 48 kHz.
+[#251](https://github.com/pion/opus/issues/251) against libopus 1.6.1 at 8 and 48 kHz.
 It compares every int16 sample and the final range through loss and recovery.
 The encoder advances through lost packets too.
 
@@ -131,6 +131,10 @@ The encoder advances through lost packets too.
 - Lose the switch to CELT and two more packets, then resume in SILK or
   Hybrid with leading redundancy. Two lossless controls exercise the same
   fade after trailing redundancy and after CELT.
+- Switch from SILK to CELT and back without packet loss. Check mono and
+  stereo output at 8 kHz for stale SILK resampler history.
+- Switch a stereo Hybrid stream to mono while decoding to stereo, which
+  feeds the stereo SILK resampler from mono SILK output.
 
 Regenerate with the pinned build above.
 
@@ -140,12 +144,12 @@ cc -O2 -ffp-contract=off -Iinclude /path/to/transition-corpus.c .libs/libopus.a 
 ```
 
 Compressed fixture SHA-256
-`4cbd0ecbc41189263bf682c13ef0318239dce30299a3a50d27e088c32e64d7e5`.
+`aa154223f799f8f154d58447ffa1a857c37d4dc8737e8903f4d1cb087a0456eb`.
 
 ## Known exclusions
 
-The transition corpus leaves switches without redundancy, resampler resets
-on return to SILK, and packets containing empty frames for separate tests.
+The transition corpus leaves switches without redundancy and packets
+containing empty frames for separate tests.
 
 The intermediate ordinary-decoder PR temporarily relaxes two legacy PLC
 assertions. The PLC follow-up must land immediately afterwards to restore the

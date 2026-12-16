@@ -11,23 +11,24 @@ static void check(int result) {
     }
 }
 
-/* Encoder requests: SILK, Hybrid, wideband CELT or fullband CELT.
+/* Encoder requests: SILK, Hybrid, mono Hybrid, wideband CELT or fullband CELT.
  * The first CELT request can produce a transition packet in the old mode. */
-static void run(const char *modes, int loss_start, int losses, int channels) {
+static void run(const char *modes, int loss_start, int losses, int channels, int rate) {
     int error;
     OpusEncoder *enc = opus_encoder_create(48000, channels, OPUS_APPLICATION_AUDIO, &error);
     check(error);
-    OpusDecoder *dec = opus_decoder_create(48000, channels, &error);
+    OpusDecoder *dec = opus_decoder_create(rate, channels, &error);
     check(error);
     check(opus_encoder_ctl(enc, OPUS_SET_BITRATE(64000 * channels)));
     check(opus_encoder_ctl(enc, OPUS_SET_VBR(0)));
-    printf("{\"rate\":48000,\"channels\":%d,\"steps\":[", channels);
+    printf("{\"rate\":%d,\"channels\":%d,\"steps\":[", rate, channels);
     for (int step = 0; modes[step]; step++) {
         char mode = modes[step];
         int wide = mode == 'S' || mode == 'W';
         int lost = step >= loss_start && step < loss_start + losses;
         /* OPUS_SET_FORCE_MODE from the pinned src/opus_private.h. */
-        check(opus_encoder_ctl(enc, 11002, mode == 'S' ? 1000 : mode == 'H' ? 1001 : 1002));
+        check(opus_encoder_ctl(enc, 11002, mode == 'S' ? 1000 : mode == 'H' || mode == 'h' ? 1001 : 1002));
+        check(opus_encoder_ctl(enc, OPUS_SET_FORCE_CHANNELS(mode == 'h' ? 1 : OPUS_AUTO)));
         check(opus_encoder_ctl(enc, OPUS_SET_BANDWIDTH(wide ? OPUS_BANDWIDTH_WIDEBAND : OPUS_BANDWIDTH_FULLBAND)));
         opus_int16 input[1920], output[1920];
         unsigned char packet[1275];
@@ -38,7 +39,7 @@ static void run(const char *modes, int loss_start, int losses, int channels) {
         }
         int bytes = opus_encode(enc, input, 960, packet, sizeof(packet));
         check(bytes);
-        int n = opus_decode(dec, lost ? NULL : packet, lost ? 0 : bytes, output, 960, 0);
+        int n = opus_decode(dec, lost ? NULL : packet, lost ? 0 : bytes, output, rate / 50, 0);
         check(n);
         opus_uint32 range;
         check(opus_decoder_ctl(dec, OPUS_GET_FINAL_RANGE(&range)));
@@ -55,17 +56,23 @@ static void run(const char *modes, int loss_start, int losses, int channels) {
 
 int main(void) {
     printf("{\"pin\":\"22244de5a79bd1d6d623c32e72bf1954b56235be\",\"cases\":[");
-    run("SSWWSSS", 3, 1, 1);
+    run("SSWWSSS", 3, 1, 1, 48000);
     putchar(',');
-    run("HHSWWW", 2, 1, 2);
+    run("HHSWWW", 2, 1, 2, 48000);
     putchar(',');
-    run("SSWWWSS", 2, 3, 1);
+    run("SSWWWSS", 2, 3, 1, 48000);
     putchar(',');
-    run("SSWWCHH", 2, 3, 1);
+    run("SSWWCHH", 2, 3, 1, 48000);
     putchar(',');
-    run("SSWSS", 0, 0, 1);
+    run("SSWSS", 0, 0, 1, 48000);
     putchar(',');
-    run("CCCHH", 0, 0, 1);
+    run("CCCHH", 0, 0, 1, 48000);
+    putchar(',');
+    run("SSSWWWSS", 0, 0, 1, 8000);
+    putchar(',');
+    run("SSSWWWSS", 0, 0, 2, 8000);
+    putchar(',');
+    run("HHHhhh", 0, 0, 2, 48000);
     puts("]}");
     return 0;
 }
