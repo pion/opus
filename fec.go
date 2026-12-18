@@ -89,13 +89,13 @@ func (d *Decoder) decodeFECToFloat32(in []byte, out []float32) error {
 		// opus_decode_frame() conceals frames of at most one byte.
 		return d.decodePLCToFloat32(out[lead:])
 	}
-	d.lastPacketBandwidth = cfg.bandwidth()
-	d.lastPacketIsStereo = tocHeader.isStereo()
 
 	bandwidth, decodedSampleRate, _, sampleCount, decodedChannelCount, err := d.decodePacket(in, d.silkBuffer, true)
 	if err != nil {
 		return err
 	}
+	d.lastPacketBandwidth = cfg.bandwidth()
+	d.lastPacketIsStereo = tocHeader.isStereo()
 	_, err = d.finishDecodeToFloat32(out[lead:], bandwidth, decodedSampleRate, sampleCount, decodedChannelCount)
 
 	return err

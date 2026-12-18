@@ -249,6 +249,9 @@ func (d *Decoder) resetModeState(mode configurationMode) {
 // normatively continuous WB SILK -> Hybrid transition in RFC 6716 Section 4.5.
 func (d *Decoder) copySilkResamplerToHybrid() {
 	if d.silkResamplerBandwidth != BandwidthWideband || d.silkResamplerChannels == 0 {
+		// Nothing to carry over, so the next Hybrid frame starts a fresh resampler.
+		d.hybridSilkChannels = 0
+
 		return
 	}
 	for i := range d.hybridSilkResampler {
@@ -337,6 +340,18 @@ func celtFadeSampleCount(outputSampleRate int) int {
 // at the caller's output rate.
 func celtRedundantFrameSampleCount(outputSampleRate int) int {
 	return outputSampleRate / 200
+}
+
+// applyModeTransition blends 2.5 or 5 ms of redundancy or PLC into the new frame.
+func (d *Decoder) applyModeTransition(out, transition []float32, channelCount int) {
+	fadeSamples := celtFadeSampleCount(d.sampleRate)
+	fadeLen := fadeSamples * channelCount
+	if len(transition) == 2*fadeLen {
+		copy(out[:fadeLen], transition[:fadeLen])
+		out = out[fadeLen:]
+		transition = transition[fadeLen:]
+	}
+	celt.SmoothFadeWithSampleRate(transition, out, out, fadeSamples, channelCount, d.sampleRate)
 }
 
 func parseFrameLength(in []byte) (frameLength int, bytesRead int, err error) {
@@ -648,8 +663,6 @@ func (d *Decoder) decodePacket(
 
 		return d.decodeSilkFrames(cfg, tocHeader, encodedFrames, out, fec)
 	case configurationModeCELTOnly:
-		d.resetModeState(configurationModeCELTOnly)
-
 		return d.decodeCeltFrames(cfg, tocHeader, encodedFrames, out)
 	case configurationModeHybrid:
 		d.resetModeState(configurationModeHybrid)
@@ -691,14 +704,18 @@ func (d *Decoder) decodeCeltFrames(
 		out = d.silkBuffer
 	}
 	out = out[:requiredSamples]
-	for i := range out {
-		out[i] = 0
-	}
+	clear(out)
 
 	startBand, endBand, err := d.celtDecoder.Mode().BandRangeForSampleRate(cfg.bandwidth().SampleRate())
 	if err != nil {
 		return 0, 0, false, 0, 0, err
 	}
+	// Hybrid PLC still needs the previous CELT state.
+	transition, err := d.decodeTransitionToCELT(encodedFrames[0], outputFrameSampleCount)
+	if err != nil {
+		return 0, 0, false, 0, 0, err
+	}
+	d.resetModeState(configurationModeCELTOnly)
 	frameOutputSamples := outputFrameSampleCount * decodedChannelCount
 	for i, encodedFrame := range encodedFrames {
 		frameOut := out[i*frameOutputSamples : (i+1)*frameOutputSamples]
@@ -723,7 +740,46 @@ func (d *Decoder) decodeCeltFrames(
 		}
 	}
 
+	if transition != nil {
+		d.applyModeTransition(out, transition, decodedChannelCount)
+	}
+
 	return cfg.bandwidth(), d.sampleRate, tocHeader.isStereo(), requiredSamples, decodedChannelCount, nil
+}
+
+func (d *Decoder) decodeTransitionToCELT(firstFrame []byte, frameSamples int) ([]float32, error) {
+	if len(firstFrame) <= 1 || d.previousRedundancy ||
+		(d.previousMode != configurationModeSilkOnly && d.previousMode != configurationModeHybrid) {
+		return nil, nil
+	}
+
+	samples := min(frameSamples, celtRedundantFrameSampleCount(d.sampleRate))
+	audio := make([]float32, samples*d.channels)
+	var err error
+	if d.previousMode == configurationModeHybrid {
+		err = d.decodeHybridPLCFrame(audio, samples)
+	} else {
+		err = d.decodeSilkPLCFrame(audio, samples, d.lastPacketBandwidth, false)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return audio, nil
+}
+
+func (d *Decoder) decodeTransitionFromCELT(encodedFrame []byte, hasRedundancy bool) ([]float32, error) {
+	if len(encodedFrame) <= 1 || d.previousMode != configurationModeCELTOnly || hasRedundancy {
+		return nil, nil
+	}
+
+	samples := celtRedundantFrameSampleCount(d.sampleRate)
+	audio := make([]float32, samples*d.channels)
+	if err := d.decodeCeltPLCFrame(audio, samples, false); err != nil {
+		return nil, err
+	}
+
+	return audio, nil
 }
 
 // decodeHybridFrames combines the SILK and CELT layers for Hybrid packets.
@@ -845,12 +901,15 @@ func (d *Decoder) decodeHybridFrame(
 		return err
 	}
 
-	var err error
 	// opus_decode_frame() does not look for transition redundancy when
 	// decoding FEC; the CELT layer is concealed instead.
 	redundancy := hybridRedundancy{celtDataLen: len(encodedFrame)}
 	if !fec {
 		redundancy = d.decodeHybridRedundancyHeader(encodedFrame)
+	}
+	transition, err := d.decodeTransitionFromCELT(encodedFrame, redundancy.present)
+	if err != nil {
+		return err
 	}
 	if redundancy.present && redundancy.celtToSilk {
 		if err = d.decodeHybridRedundantFrame(&redundancy, isStereo, outputChannelCount, endBand); err != nil {
@@ -917,22 +976,10 @@ func (d *Decoder) decodeHybridFrame(
 	}
 	if redundancy.present && redundancy.celtToSilk &&
 		(d.previousMode != configurationModeSilkOnly || d.previousRedundancy) {
-		fadeSampleCount := celtFadeSampleCount(d.sampleRate)
-		for sample := range fadeSampleCount {
-			for channel := range outputChannelCount {
-				index := sample*outputChannelCount + channel
-				out[index] = redundancy.audio[index]
-			}
-		}
-		fadeStart := fadeSampleCount * outputChannelCount
-		celt.SmoothFadeWithSampleRate(
-			redundancy.audio[fadeStart:],
-			out[fadeStart:],
-			out[fadeStart:],
-			fadeSampleCount,
-			outputChannelCount,
-			d.sampleRate,
-		)
+		transition = redundancy.audio
+	}
+	if transition != nil {
+		d.applyModeTransition(out, transition, outputChannelCount)
 	}
 	switch {
 	case len(encodedFrame) <= 1:
@@ -1211,6 +1258,17 @@ func (d *Decoder) decodeSilkFrames(
 				return 0, 0, false, 0, 0, err
 			}
 		}
+		transition, err := d.decodeTransitionFromCELT(encodedFrame, redundancy.present)
+		if err != nil {
+			return 0, 0, false, 0, 0, err
+		}
+		if transition != nil {
+			d.silkRedundancyFades = append(d.silkRedundancyFades, silkRedundancyFade{
+				celtToSilk:   true,
+				audio:        transition,
+				channelCount: d.channels,
+			})
+		}
 		if redundancy.present && redundancy.celtToSilk {
 			if err = d.decodeHybridRedundantFrame(
 				&redundancy,
@@ -1447,7 +1505,12 @@ func (d *Decoder) decodeSilkPLCFrame(
 	bandwidth Bandwidth,
 	hybrid bool,
 ) error {
-	durationNanoseconds := int(int64(samplesPerChannel) * 1000000000 / int64(d.sampleRate))
+	// SILK needs at least 10 ms even for a shorter transition.
+	silkSamplesPerChannel := samplesPerChannel
+	if samplesPerChannel == d.sampleRate/400 || samplesPerChannel == d.sampleRate/200 {
+		silkSamplesPerChannel = d.sampleRate / 100
+	}
+	durationNanoseconds := int(int64(silkSamplesPerChannel) * 1000000000 / int64(d.sampleRate))
 	internalChannelCount := silkOutputChannelCount(d.lastPacketIsStereo, d.channels)
 	internalSamplesPerChannel := int(int64(bandwidth.SampleRate()) * int64(durationNanoseconds) / 1000000000)
 	internal := resizeFloat32Buffer(&d.plcBuffer, internalSamplesPerChannel*internalChannelCount)
@@ -1463,7 +1526,7 @@ func (d *Decoder) decodeSilkPLCFrame(
 
 	resampled := resizeFloat32Buffer(
 		&d.plcOutputBuffer,
-		samplesPerChannel*internalChannelCount,
+		silkSamplesPerChannel*internalChannelCount,
 	)
 	var err error
 	if hybrid {
@@ -1630,19 +1693,11 @@ func (d *Decoder) applySilkTransitions(out []float32, channelCount int) {
 		}
 		frameStart := fade.startSample * channelCount
 		if fade.celtToSilk {
-			copyCount := fadeSampleCount * channelCount
-			if frameStart+2*copyCount > len(out) || copyCount > len(fade.audio) {
+			transitionLen := 2 * fadeSampleCount * channelCount
+			if frameStart+transitionLen > len(out) || len(fade.audio) != transitionLen {
 				continue
 			}
-			copy(out[frameStart:frameStart+copyCount], fade.audio[:copyCount])
-			celt.SmoothFadeWithSampleRate(
-				fade.audio[copyCount:],
-				out[frameStart+copyCount:],
-				out[frameStart+copyCount:],
-				fadeSampleCount,
-				channelCount,
-				d.sampleRate,
-			)
+			d.applyModeTransition(out[frameStart:], fade.audio, channelCount)
 
 			continue
 		}
