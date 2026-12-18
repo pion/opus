@@ -238,6 +238,13 @@ func TestDecodePLCRedundancyTransitions(t *testing.T) {
 		{"SILK after CELT at 8 kHz mono", 8},
 		{"SILK after CELT at 8 kHz stereo", 8},
 		{"Hybrid stereo to mono stream", 6},
+		{"SILK to CELT after lost redundancy", 5},
+		{"Hybrid to CELT after lost redundancy", 5},
+		{"CELT PLC to SILK without redundancy", 6},
+		{"CELT PLC to Hybrid without redundancy", 6},
+		{"SILK to 2.5 ms CELT", 4},
+		{"Hybrid to 2.5 ms CELT", 4},
+		{"Hybrid after CELT and mediumband SILK", 8},
 	}
 	require.Len(t, corpus.Cases, len(cases))
 	for index, test := range cases {

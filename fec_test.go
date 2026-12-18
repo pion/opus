@@ -272,3 +272,30 @@ func TestDecodeFECRejectsUnsupportedConcealment(t *testing.T) {
 		})
 	}
 }
+
+// The first 20 ms of the FEC call leave the decoder in CELT. Its transition
+// must use the previous bandwidth before switching to mediumband SILK.
+func TestDecodeFECTransitionAfterCELTConcealment(t *testing.T) {
+	corpus, readErr := readPLCCorpus("testdata/short-plc/transition-corpus.json.gz")
+	require.NoError(t, readErr)
+	decoder := NewDecoder()
+	out := make([]int16, 1920)
+	for _, frame := range corpus.Cases[0].Steps[:3] {
+		packet, err := hex.DecodeString(frame.Packet)
+		require.NoError(t, err)
+		_, err = decoder.DecodeToInt16(packet, out[:960])
+		require.NoError(t, err)
+	}
+
+	// Profile 1, mono at 48 kHz. PCM hashes from libopus 1.6.1.
+	frame := loadFECReference(t)[1*20+4].Steps[3]
+	packet, err := hex.DecodeString(frame.Packet)
+	require.NoError(t, err)
+	require.NoError(t, decoder.DecodeFEC(packet, out))
+	require.Equal(t, "f6262cf271085c2d", fecPCMHash(out))
+
+	n, err := decoder.DecodeToInt16(packet, out[:960])
+	require.NoError(t, err)
+	require.Equal(t, 960, n)
+	require.Equal(t, "af31367c161fb7af", fecPCMHash(out[:n]))
+}

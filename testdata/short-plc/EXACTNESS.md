@@ -135,6 +135,12 @@ The encoder advances through lost packets too.
   stereo output at 8 kHz for stale SILK resampler history.
 - Switch a stereo Hybrid stream to mono while decoding to stereo, which
   feeds the stereo SILK resampler from mono SILK output.
+- Lose the packet carrying the transition from SILK or Hybrid to CELT,
+  then decode two CELT packets.
+- After CELT PLC, resume in SILK or Hybrid without leading redundancy.
+- Switch from SILK or Hybrid to two consecutive 2.5 ms CELT frames.
+- Return to Hybrid after CELT and mediumband SILK, which must not reuse
+  the old Hybrid resampler history.
 
 Regenerate with the pinned build above.
 
@@ -144,12 +150,11 @@ cc -O2 -ffp-contract=off -Iinclude /path/to/transition-corpus.c .libs/libopus.a 
 ```
 
 Compressed fixture SHA-256
-`aa154223f799f8f154d58447ffa1a857c37d4dc8737e8903f4d1cb087a0456eb`.
+`79bf9d8fca7098142a71d2a39a6b97962628215a8d657064a8bf894c85e0f281`.
 
 ## Known exclusions
 
-The transition corpus leaves switches without redundancy and packets
-containing empty frames for separate tests.
+The transition corpus excludes packets containing empty frames.
 
 The intermediate ordinary-decoder PR temporarily relaxes two legacy PLC
 assertions. The PLC follow-up must land immediately afterwards to restore the
