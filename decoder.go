@@ -1481,7 +1481,7 @@ func (d *Decoder) decodeCeltPLCFrame(out []float32, samplesPerChannel int, hybri
 	if hybrid {
 		startBand, endBand, err = d.celtDecoder.Mode().HybridBandRange(d.lastPacketBandwidth.SampleRate())
 	} else {
-		startBand, endBand, err = d.celtDecoder.Mode().BandRangeForSampleRate(d.lastPacketBandwidth.SampleRate())
+		endBand, err = d.celtEndBandForSilkBandwidth(d.lastPacketBandwidth)
 	}
 	if err != nil {
 		return err
