@@ -92,6 +92,12 @@ int main(void) {
     run("HHcc", 0, 0, 1, 48000);
     putchar(',');
     run("HHCCMMHH", 0, 0, 1, 48000);
+    putchar(',');
+    run("MMWWWMM", 3, 1, 1, 48000);
+    putchar(',');
+    run("MMWWWMM", 3, 1, 2, 12000);
+    putchar(',');
+    run("MMWWWWWMMM", 3, 5, 1, 48000);
     puts("]}");
     return 0;
 }
