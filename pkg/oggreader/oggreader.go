@@ -233,6 +233,7 @@ func (o *OggReader) parseNextPageData() ([][]byte, []byte, *OggPageHeader, error
 	}
 
 	segments := [][]byte{}
+	pageBytes := int64(len(header) + len(sizeBuffer))
 
 	for _, s := range sizeBuffer {
 		segment := make([]byte, int(s))
@@ -241,6 +242,7 @@ func (o *OggReader) parseNextPageData() ([][]byte, []byte, *OggPageHeader, error
 		}
 
 		segments = append(segments, segment)
+		pageBytes += int64(len(segment))
 	}
 
 	if o.doChecksum {
@@ -248,6 +250,8 @@ func (o *OggReader) parseNextPageData() ([][]byte, []byte, *OggPageHeader, error
 			return nil, nil, nil, err
 		}
 	}
+
+	o.bytesReadSuccesfully += pageBytes
 
 	return segments, sizeBuffer, pageHeader, nil
 }
