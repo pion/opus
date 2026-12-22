@@ -297,6 +297,42 @@ func TestOggReader_ParseNextPacketSequenceGapReturnsUnexpectedEOF(t *testing.T) 
 	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }
 
+func TestOggReader_ResetReader(t *testing.T) {
+	idPage := buildOggPage(t, pageHeaderTypeBeginningOfStream, 0, 0, [][]byte{
+		buildOpusIDHeader(0, 2, 0, 0, nil, nil),
+	})
+	firstPage := buildOggPage(t, 0, 960, 1, [][]byte{{0xAA, 0xBB}})
+	secondPage := buildOggPage(t, 0, 1920, 2, [][]byte{{0xCC, 0xDD}})
+	fullStream := buildOggStream(idPage, firstPage, secondPage)
+
+	truncatedLen := len(idPage) + len(firstPage) + 10
+	reader, _, err := NewWith(bytes.NewReader(fullStream[:truncatedLen]))
+	assert.NoError(t, err)
+
+	payload, _, err := reader.ParseNextPage()
+	assert.NoError(t, err)
+	assert.Equal(t, [][]byte{{0xAA, 0xBB}}, payload)
+
+	_, _, err = reader.ParseNextPage()
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+
+	var reportedBytesRead int64
+	reader.ResetReader(func(bytesRead int64) io.Reader {
+		reportedBytesRead = bytesRead
+
+		return bytes.NewReader(fullStream[bytesRead:])
+	})
+	assert.Equal(t, int64(len(idPage)+len(firstPage)), reportedBytesRead)
+
+	payload, header, err := reader.ParseNextPage()
+	assert.NoError(t, err)
+	assert.Equal(t, [][]byte{{0xCC, 0xDD}}, payload)
+	assert.Equal(t, uint64(1920), header.GranulePosition)
+
+	_, _, err = reader.ParseNextPage()
+	assert.ErrorIs(t, err, io.EOF)
+}
+
 func buildOggStream(pages ...[]byte) []byte {
 	stream := make([]byte, 0)
 	for _, page := range pages {
