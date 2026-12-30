@@ -120,7 +120,7 @@ passes the same strict corpora before that cleanup is applied. Only #247 and
 ## PLC and transition redundancy
 
 `TestDecodePLCRedundancyTransitions` covers the transition states discussed in
-[#251](https://github.com/pion/opus/issues/251) against libopus 1.6.1 at 8 and 48 kHz.
+[#251](https://github.com/pion/opus/issues/251) against libopus 1.6.1 at 8, 12 and 48 kHz.
 It compares every int16 sample and the final range through loss and recovery.
 The encoder advances through lost packets too.
 
@@ -141,6 +141,9 @@ The encoder advances through lost packets too.
 - Switch from SILK or Hybrid to two consecutive 2.5 ms CELT frames.
 - Return to Hybrid after CELT and mediumband SILK, which must not reuse
   the old Hybrid resampler history.
+- Lose a CELT packet after mediumband SILK with trailing CELT redundancy,
+  then resume in CELT and switch back to SILK.
+- Lose five CELT packets after mediumband SILK, then return directly to SILK.
 
 Regenerate with the pinned build above.
 
@@ -150,7 +153,7 @@ cc -O2 -ffp-contract=off -Iinclude /path/to/transition-corpus.c .libs/libopus.a 
 ```
 
 Compressed fixture SHA-256
-`79bf9d8fca7098142a71d2a39a6b97962628215a8d657064a8bf894c85e0f281`.
+`4e7de36dbec0305f8bb9d16dbbdf56a98ab25263fd57b0ee10a4935b9b7ecc2f`.
 
 ## Known exclusions
 
